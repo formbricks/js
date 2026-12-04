@@ -1,7 +1,8 @@
 name: E2E
 
 # The SDK golden journey against a published Formbricks image. ci.yml calls it on every PR (fork PRs
-# skip it: no secrets) with the latest release; run it by hand with `server_version` (for example
+# skip it: no secrets) twice: with the latest release, and with the pinned last pre-6.3 image, where
+# the loader falls back to the old JS Core. Run it by hand with `server_version` (for example
 # 6.3.0-rc.1) as the pre-release QA. The server harness lives in e2e/server, the journey in
 # e2e/playwright.
 on:
@@ -11,6 +12,10 @@ on:
         description: Formbricks image tag (ghcr.io/formbricks/formbricks) to test against
         type: string
         default: latest
+      expect_script:
+        description: Script the loader must end up with, "web-shell" or "old-js-core"; empty accepts either
+        type: string
+        default: ""
     secrets:
       ENTERPRISE_LICENSE_KEY:
         description: Enterprise license with the Contacts feature
@@ -21,6 +26,10 @@ on:
         description: Formbricks image tag (ghcr.io/formbricks/formbricks) to test against, for example 6.3.0-rc.1
         type: string
         default: latest
+      expect_script:
+        description: Script the loader must end up with, "web-shell" or "old-js-core"; empty accepts either
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -32,6 +41,7 @@ jobs:
     timeout-minutes: 30
     env:
       FORMBRICKS_VERSION: ${{ inputs.server_version || 'latest' }}
+      E2E_EXPECT_SCRIPT: ${{ inputs.expect_script }}
       # Unique per attempt; the Playwright retry inside the step reuses it, which the survey allows.
       E2E_USER_ID: qa-user-${{ github.run_id }}-${{ github.run_attempt }}
       E2E_FEEDBACK: Golden journey feedback ${{ github.run_id }}
@@ -103,7 +113,8 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: e2e-golden-journey-attempt-${{ github.run_attempt }}
+          # ci.yml runs this workflow once per server, so the name carries the server version.
+          name: e2e-golden-journey-${{ env.FORMBRICKS_VERSION }}-attempt-${{ github.run_attempt }}
           path: |
             e2e/server/logs
             e2e/playwright/playwright-report
