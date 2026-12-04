@@ -5,9 +5,11 @@ programming concepts, and no implementation details.
 
 ## Loading
 
-**Wrapper** — This package, `@formbricks/js`. It validates `setup()`, loads js-core from the app URL and forwards calls to it; it has no dependency on js-core, so shared types are declared on both sides. _Avoid_: SDK core.
+**Wrapper** — This package, `@formbricks/js` (the monorepo spec calls it the JS loader). It validates `setup()`, loads the web shell or js-core from the app URL and forwards calls to it; it has no dependency on either, so shared types are declared on both sides. _Avoid_: SDK core.
 
-**js-core** — The Formbricks SDK script the wrapper loads from `<appUrl>/js/formbricks.umd.cjs`. It does the real work and is served by the Formbricks instance, so its version follows the instance, not this package. _Avoid_: core SDK, UMD bundle.
+**Web shell** — The Formbricks SDK script the wrapper loads first, from `<appUrl>/js/sdk/web.umd.cjs` (Formbricks 6.3 and later). It keeps every `window.formbricks` method of js-core. _Avoid_: new core.
+
+**js-core** — The older Formbricks SDK script at `<appUrl>/js/formbricks.umd.cjs`. The wrapper loads it once when the web shell fails: a load error, a CSP block, a 10 s timeout or no `window.formbricks`. Both scripts are served by the Formbricks instance, so their version follows the instance, not this package. _Avoid_: core SDK, UMD bundle.
 
 **App URL** — The base URL of the Formbricks instance (`appUrl`), required by `setup()`. The trailing slash is removed.
 
