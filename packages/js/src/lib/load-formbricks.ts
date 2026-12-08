@@ -190,6 +190,21 @@ const loadScript = (scriptSrc: string): Promise<Result<void>> => {
 };
 
 /**
+ * Debug mode as the loaded script reads it: `?formbricksDebug=true`, kept for the tab in sessionStorage.
+ * Read only here; the loaded script owns the stored flag.
+ */
+const isDebugMode = (): boolean => {
+  const { search } = globalThis.location;
+  if (search.includes("formbricksDebug=true")) return true;
+  if (search.includes("formbricksDebug=false")) return false;
+  try {
+    return sessionStorage.getItem("formbricks-debug") === "true";
+  } catch {
+    return false;
+  }
+};
+
+/**
  * Loads the web shell (`/js/sdk/web.umd.cjs`, served from Formbricks 6.3). If it fails (load error,
  * CSP block, timeout, or no `window.formbricks`), loads the old JS Core (`/js/formbricks.umd.cjs`)
  * once instead, for servers older than 6.3 and for sites whose CSP allows only the old path.
@@ -201,14 +216,15 @@ const loadFormbricksSDK = async (appUrl: string): Promise<Result<void>> => {
 
   const webShellSrc = `${appUrl}/js/sdk/web.umd.cjs`;
   const webShellResult = await loadScript(webShellSrc);
+  // Which file loaded is logged in debug mode only: the scripts it loads log errors only otherwise.
   if (webShellResult.ok) {
-    console.info(`🧱 Formbricks - Loaded ${webShellSrc}`);
+    if (isDebugMode()) console.info(`🧱 Formbricks - Loaded ${webShellSrc}`);
     return webShellResult;
   }
 
   const oldCoreSrc = `${appUrl}/js/formbricks.umd.cjs`;
   const oldCoreResult = await loadScript(oldCoreSrc);
-  if (oldCoreResult.ok) {
+  if (oldCoreResult.ok && isDebugMode()) {
     console.info(
       `🧱 Formbricks - Could not load ${webShellSrc} (${webShellResult.error.message}), loaded ${oldCoreSrc} instead`,
     );

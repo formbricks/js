@@ -928,9 +928,12 @@ describe("load-formbricks", () => {
 
     afterEach(() => {
       vi.useRealTimers();
+      globalThis.history.replaceState(null, "", "/");
+      sessionStorage.clear();
     });
 
     test("loads the web shell and never the old URL when the web shell works", async () => {
+      globalThis.history.replaceState(null, "", "/?formbricksDebug=true");
       const infoSpy = vi.spyOn(console, "info").mockImplementation(() => {});
       const appended = routeScripts({ [webShellUrl]: "loads" });
 
@@ -950,6 +953,7 @@ describe("load-formbricks", () => {
       ["a load error", "load-error"],
       ["a CSP block", "csp-block"],
     ] as const)("falls back to the old URL after %s", async (_, outcome) => {
+      globalThis.history.replaceState(null, "", "/?formbricksDebug=true");
       const infoSpy = vi.spyOn(console, "info").mockImplementation(() => {});
       const appended = routeScripts({
         [webShellUrl]: outcome,
@@ -962,6 +966,28 @@ describe("load-formbricks", () => {
       expect(mockFormbricks.setup).toHaveBeenCalledTimes(1);
       expect(infoSpy).toHaveBeenCalledWith(
         expect.stringContaining(`loaded ${oldCoreUrl} instead`),
+      );
+    });
+
+    test("outside debug mode, which file loaded is not logged", async () => {
+      const infoSpy = vi.spyOn(console, "info").mockImplementation(() => {});
+      routeScripts({ [webShellUrl]: "load-error", [oldCoreUrl]: "loads" });
+
+      await setup({ appUrl, workspaceId: "ws123" });
+
+      expect(mockFormbricks.setup).toHaveBeenCalledTimes(1);
+      expect(infoSpy).not.toHaveBeenCalled();
+    });
+
+    test("debug mode kept for the tab in sessionStorage logs which file loaded", async () => {
+      sessionStorage.setItem("formbricks-debug", "true");
+      const infoSpy = vi.spyOn(console, "info").mockImplementation(() => {});
+      routeScripts({ [webShellUrl]: "loads" });
+
+      await setup({ appUrl, workspaceId: "ws123" });
+
+      expect(infoSpy).toHaveBeenCalledWith(
+        `🧱 Formbricks - Loaded ${webShellUrl}`,
       );
     });
 
