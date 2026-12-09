@@ -260,8 +260,20 @@ jobs:
   e2e-tests:
     # Fork PRs get no secrets, so they skip E2E; PR Check Summary allows that skip.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - server_version: latest
+          # The last release before 6.3 has no /js/sdk/web.umd.cjs, so the loader must fall back to
+          # the old JS Core. Move the pin when a newer pre-6.3 patch ships.
+          - server_version: 6.2.4
+            expect_script: old-js-core
     # actionlint 1.7.12 rejects the `$/` form zizmor suggests.
     uses: ./.github/workflows/e2e.yml # zizmor: ignore[self-repository]
+    with:
+      server_version: ${{ matrix.server_version }}
+      expect_script: ${{ matrix.expect_script || '' }}
     # Only the one secret E2E needs, rather than `secrets: inherit`.
     secrets:
       ENTERPRISE_LICENSE_KEY: ${{ secrets.ENTERPRISE_LICENSE_KEY }}

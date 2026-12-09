@@ -104,13 +104,7 @@ export const off = <E extends TFormbricksEventName>(
   }
 };
 
-const loadFormbricksSDK = async (appUrl: string): Promise<Result<void>> => {
-  if ((globalThis as unknown as Record<string, unknown>).formbricks) {
-    return { ok: true, data: undefined };
-  }
-
-  const scriptSrc = `${appUrl}/js/formbricks.umd.cjs`;
-
+const loadScript = (scriptSrc: string): Promise<Result<void>> => {
   // Remove any previously appended script to prevent duplicates on retry
   const existingScript = document.querySelector(`script[src="${scriptSrc}"]`);
   if (existingScript) {
@@ -123,12 +117,34 @@ const loadFormbricksSDK = async (appUrl: string): Promise<Result<void>> => {
   script.async = true;
 
   const loadPromise = new Promise<Result<void>>((resolve) => {
-    const timeoutId = setTimeout(() => {
-      resolve({
+    let timeoutId: ReturnType<typeof setTimeout> | undefined;
+
+    // Browsers also fire `error` on a CSP-blocked script; the violation event is the direct signal.
+    const onCspViolation = (event: SecurityPolicyViolationEvent): void => {
+      if (event.blockedURI === scriptSrc && event.disposition !== "report") {
+        finish({
+          ok: false,
+          error: new Error("Formbricks SDK blocked by Content Security Policy"),
+        });
+      }
+    };
+
+    const finish = (result: Result<void>): void => {
+      clearTimeout(timeoutId);
+      document.removeEventListener("securitypolicyviolation", onCspViolation);
+      script.onload = null;
+      script.onerror = null;
+      resolve(result);
+    };
+
+    timeoutId = setTimeout(() => {
+      finish({
         ok: false,
         error: new Error("Formbricks SDK loading timed out"),
       });
     }, 10000);
+
+    document.addEventListener("securitypolicyviolation", onCspViolation);
 
     script.onload = () => {
       clearTimeout(timeoutId);
@@ -138,7 +154,7 @@ const loadFormbricksSDK = async (appUrl: string): Promise<Result<void>> => {
       // fooled (e.g. a leaked `exports` global) and the assignment was
       // routed to module.exports instead of globalThis.
       if ((globalThis as unknown as Record<string, unknown>).formbricks) {
-        resolve({ ok: true, data: undefined });
+        finish({ ok: true, data: undefined });
         return;
       }
 
@@ -146,10 +162,10 @@ const loadFormbricksSDK = async (appUrl: string): Promise<Result<void>> => {
       const poll = setInterval(() => {
         if ((globalThis as unknown as Record<string, unknown>).formbricks) {
           clearInterval(poll);
-          resolve({ ok: true, data: undefined });
+          finish({ ok: true, data: undefined });
         } else if (++attempts >= 50) {
           clearInterval(poll);
-          resolve({
+          finish({
             ok: false,
             error: new Error(
               "Formbricks SDK loaded but not available on globalThis",
@@ -160,8 +176,7 @@ const loadFormbricksSDK = async (appUrl: string): Promise<Result<void>> => {
     };
 
     script.onerror = () => {
-      clearTimeout(timeoutId);
-      resolve({
+      finish({
         ok: false,
         error: new Error("Failed to load Formbricks SDK"),
       });
@@ -172,6 +187,49 @@ const loadFormbricksSDK = async (appUrl: string): Promise<Result<void>> => {
   // script whose onload fires on the next microtask is always caught.
   document.head.appendChild(script);
   return loadPromise;
+};
+
+/**
+ * Debug mode as the loaded script reads it: `?formbricksDebug=true`, kept for the tab in sessionStorage.
+ * Read only here; the loaded script owns the stored flag.
+ */
+const isDebugMode = (): boolean => {
+  const { search } = globalThis.location;
+  if (search.includes("formbricksDebug=true")) return true;
+  if (search.includes("formbricksDebug=false")) return false;
+  try {
+    return sessionStorage.getItem("formbricks-debug") === "true";
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Loads the web shell (`/js/sdk/web.umd.cjs`, served from Formbricks 6.3). If it fails (load error,
+ * CSP block, timeout, or no `window.formbricks`), loads the old JS Core (`/js/formbricks.umd.cjs`)
+ * once instead, for servers older than 6.3 and for sites whose CSP allows only the old path.
+ */
+const loadFormbricksSDK = async (appUrl: string): Promise<Result<void>> => {
+  if ((globalThis as unknown as Record<string, unknown>).formbricks) {
+    return { ok: true, data: undefined };
+  }
+
+  const webShellSrc = `${appUrl}/js/sdk/web.umd.cjs`;
+  const webShellResult = await loadScript(webShellSrc);
+  // Which file loaded is logged in debug mode only: the scripts it loads log errors only otherwise.
+  if (webShellResult.ok) {
+    if (isDebugMode()) console.info(`🧱 Formbricks - Loaded ${webShellSrc}`);
+    return webShellResult;
+  }
+
+  const oldCoreSrc = `${appUrl}/js/formbricks.umd.cjs`;
+  const oldCoreResult = await loadScript(oldCoreSrc);
+  if (oldCoreResult.ok && isDebugMode()) {
+    console.info(
+      `🧱 Formbricks - Could not load ${webShellSrc} (${webShellResult.error.message}), loaded ${oldCoreSrc} instead`,
+    );
+  }
+  return oldCoreResult;
 };
 
 const validateSetupArgs = (config: TSetupConfig): TSetupConfig | null => {

@@ -26,6 +26,7 @@ const mockFormbricks = {
   setAttributes: vi.fn(),
   setLanguage: vi.fn(),
   setUserId: vi.fn(),
+  setNonce: vi.fn(),
   logout: vi.fn(),
   registerRouteChange: vi.fn(),
 };
@@ -181,7 +182,7 @@ describe("load-formbricks", () => {
 
         expect(mockAppendChild).toHaveBeenCalledWith(
           expect.objectContaining({
-            src: `${setupArgs.appUrl}/js/formbricks.umd.cjs`,
+            src: `${setupArgs.appUrl}/js/sdk/web.umd.cjs`,
             type: "text/javascript",
             async: true,
           }),
@@ -204,7 +205,7 @@ describe("load-formbricks", () => {
 
         expect(mockAppendChild).toHaveBeenCalledWith(
           expect.objectContaining({
-            src: `${setupArgs.appUrl}/js/formbricks.umd.cjs`,
+            src: `${setupArgs.appUrl}/js/sdk/web.umd.cjs`,
             type: "text/javascript",
             async: true,
           }),
@@ -235,7 +236,7 @@ describe("load-formbricks", () => {
 
         expect(mockAppendChild).toHaveBeenCalledWith(
           expect.objectContaining({
-            src: `${validAppUrl}/js/formbricks.umd.cjs`,
+            src: `${validAppUrl}/js/sdk/web.umd.cjs`,
             type: "text/javascript",
             async: true,
           }),
@@ -283,7 +284,7 @@ describe("load-formbricks", () => {
 
         expect(mockAppendChild).toHaveBeenCalledWith(
           expect.objectContaining({
-            src: `${setupArgs.appUrl}/js/formbricks.umd.cjs`,
+            src: `${setupArgs.appUrl}/js/sdk/web.umd.cjs`,
             type: "text/javascript",
             async: true,
           }),
@@ -492,8 +493,8 @@ describe("load-formbricks", () => {
           environmentId: "env123",
         });
 
-        // Advance past onload (0ms) + all 50 poll attempts (50 * 10ms = 500ms)
-        await vi.advanceTimersByTimeAsync(600);
+        // Per script (web shell, then the old URL): onload (0ms) + 50 poll attempts (50 * 10ms)
+        await vi.advanceTimersByTimeAsync(1_200);
 
         await setupPromise;
 
@@ -508,9 +509,11 @@ describe("load-formbricks", () => {
       test("should warn if setup is called while already initializing", async () => {
         const warnSpy = createConsoleWarnSpy();
 
+        const pending: HTMLScriptElement[] = [];
         vi.spyOn(document.head, "appendChild").mockImplementation(
           (element: Node) => {
             // Don't resolve — keep initializing
+            pending.push(element as HTMLScriptElement);
             return element;
           },
         );
@@ -531,14 +534,16 @@ describe("load-formbricks", () => {
           "🧱 Formbricks - Warning: Formbricks is already initializing.",
         );
 
-        // Clean up by letting the first setup timeout
-        const originalSetTimeout = mockSetTimeoutImmediate();
-        // Wait for the pending promise with a short timeout
-        await Promise.race([
-          firstSetup,
-          new Promise((resolve) => originalSetTimeout(resolve, 100)),
-        ]);
-        globalThis.setTimeout = originalSetTimeout;
+        // Settle the first setup so its loader stops listening before the next test: fail the
+        // pending web shell script, and the fallback script it appends next.
+        createConsoleErrorSpy();
+        vi.spyOn(document.head, "appendChild").mockImplementation(
+          createErrorScriptMock(),
+        );
+        for (const script of pending) {
+          (script.onerror as (event: Event) => void)({} as Event);
+        }
+        await firstSetup;
       });
     });
   });
@@ -874,6 +879,186 @@ describe("load-formbricks", () => {
         "🧱 Formbricks - Error: Method setAppearance does not exist on formbricks",
       );
       expect(mockFormbricks.setup).toHaveBeenCalledWith(setupArgs);
+    });
+  });
+
+  // The JS loader tries the web shell first and falls back to the old JS Core URL once
+  // (ENG-7739). Each test routes the appended script by URL, so it can fail one and load the other.
+  describe("web shell with the old JS Core as fallback", () => {
+    const appUrl = "https://app.formbricks.com";
+    const webShellUrl = `${appUrl}/js/sdk/web.umd.cjs`;
+    const oldCoreUrl = `${appUrl}/js/formbricks.umd.cjs`;
+
+    type TScriptOutcome =
+      | "loads"
+      | "load-error"
+      | "csp-block"
+      | "never-answers"
+      | "loads-without-global";
+
+    const routeScripts = (outcomes: Record<string, TScriptOutcome>) => {
+      const appended: string[] = [];
+      vi.spyOn(document.head, "appendChild").mockImplementation(
+        (element: Node) => {
+          const script = element as HTMLScriptElement;
+          appended.push(script.src);
+          const outcome = outcomes[script.src] ?? "load-error";
+          setTimeout(() => {
+            if (outcome === "loads") {
+              typedGlobalThis.formbricks = mockFormbricks;
+              script.onload?.({} as Event);
+            } else if (outcome === "loads-without-global") {
+              script.onload?.({} as Event);
+            } else if (outcome === "load-error") {
+              (script.onerror as (event: Event) => void)({} as Event);
+            } else if (outcome === "csp-block") {
+              // Only the CSP signal, no error event: the loader must react to the violation itself.
+              const violation = Object.assign(
+                new Event("securitypolicyviolation"),
+                { blockedURI: script.src, disposition: "enforce" },
+              );
+              document.dispatchEvent(violation);
+            }
+          }, 0);
+          return element;
+        },
+      );
+      return appended;
+    };
+
+    afterEach(() => {
+      vi.useRealTimers();
+      globalThis.history.replaceState(null, "", "/");
+      sessionStorage.clear();
+    });
+
+    test("loads the web shell and never the old URL when the web shell works", async () => {
+      globalThis.history.replaceState(null, "", "/?formbricksDebug=true");
+      const infoSpy = vi.spyOn(console, "info").mockImplementation(() => {});
+      const appended = routeScripts({ [webShellUrl]: "loads" });
+
+      await setup({ appUrl, workspaceId: "ws123" });
+
+      expect(appended).toEqual([webShellUrl]);
+      expect(mockFormbricks.setup).toHaveBeenCalledWith({
+        appUrl,
+        workspaceId: "ws123",
+      });
+      expect(infoSpy).toHaveBeenCalledWith(
+        `🧱 Formbricks - Loaded ${webShellUrl}`,
+      );
+    });
+
+    test.each([
+      ["a load error", "load-error"],
+      ["a CSP block", "csp-block"],
+    ] as const)("falls back to the old URL after %s", async (_, outcome) => {
+      globalThis.history.replaceState(null, "", "/?formbricksDebug=true");
+      const infoSpy = vi.spyOn(console, "info").mockImplementation(() => {});
+      const appended = routeScripts({
+        [webShellUrl]: outcome,
+        [oldCoreUrl]: "loads",
+      });
+
+      await setup({ appUrl, workspaceId: "ws123" });
+
+      expect(appended).toEqual([webShellUrl, oldCoreUrl]);
+      expect(mockFormbricks.setup).toHaveBeenCalledTimes(1);
+      expect(infoSpy).toHaveBeenCalledWith(
+        expect.stringContaining(`loaded ${oldCoreUrl} instead`),
+      );
+    });
+
+    test("outside debug mode, which file loaded is not logged", async () => {
+      const infoSpy = vi.spyOn(console, "info").mockImplementation(() => {});
+      routeScripts({ [webShellUrl]: "load-error", [oldCoreUrl]: "loads" });
+
+      await setup({ appUrl, workspaceId: "ws123" });
+
+      expect(mockFormbricks.setup).toHaveBeenCalledTimes(1);
+      expect(infoSpy).not.toHaveBeenCalled();
+    });
+
+    test("debug mode kept for the tab in sessionStorage logs which file loaded", async () => {
+      sessionStorage.setItem("formbricks-debug", "true");
+      const infoSpy = vi.spyOn(console, "info").mockImplementation(() => {});
+      routeScripts({ [webShellUrl]: "loads" });
+
+      await setup({ appUrl, workspaceId: "ws123" });
+
+      expect(infoSpy).toHaveBeenCalledWith(
+        `🧱 Formbricks - Loaded ${webShellUrl}`,
+      );
+    });
+
+    test("falls back to the old URL when the web shell does not answer within 10 s", async () => {
+      vi.useFakeTimers();
+      vi.spyOn(console, "info").mockImplementation(() => {});
+      const appended = routeScripts({
+        [webShellUrl]: "never-answers",
+        [oldCoreUrl]: "loads",
+      });
+
+      const setupPromise = setup({ appUrl, workspaceId: "ws123" });
+      await vi.advanceTimersByTimeAsync(9_999);
+      expect(appended).toEqual([webShellUrl]);
+
+      await vi.advanceTimersByTimeAsync(10);
+      await setupPromise;
+
+      expect(appended).toEqual([webShellUrl, oldCoreUrl]);
+      expect(mockFormbricks.setup).toHaveBeenCalledTimes(1);
+    });
+
+    test("falls back to the old URL when the web shell loads but sets no window.formbricks", async () => {
+      vi.useFakeTimers();
+      vi.spyOn(console, "info").mockImplementation(() => {});
+      const appended = routeScripts({
+        [webShellUrl]: "loads-without-global",
+        [oldCoreUrl]: "loads",
+      });
+
+      const setupPromise = setup({ appUrl, workspaceId: "ws123" });
+      await vi.advanceTimersByTimeAsync(1_000);
+      await setupPromise;
+
+      expect(appended).toEqual([webShellUrl, oldCoreUrl]);
+      expect(mockFormbricks.setup).toHaveBeenCalledTimes(1);
+    });
+
+    test("tries the old URL only once and reports the failure when both fail", async () => {
+      const errorSpy = createConsoleErrorSpy();
+      const appended = routeScripts({
+        [webShellUrl]: "load-error",
+        [oldCoreUrl]: "load-error",
+      });
+
+      await setup({ appUrl, workspaceId: "ws123" });
+
+      expect(appended).toEqual([webShellUrl, oldCoreUrl]);
+      expect(errorSpy).toHaveBeenCalledWith(
+        "🧱 Formbricks - Error: Failed to load Formbricks SDK",
+      );
+      expect(mockFormbricks.setup).not.toHaveBeenCalled();
+    });
+
+    test.each([
+      ["the web shell", { [webShellUrl]: "loads" }],
+      ["the fallback", { [webShellUrl]: "load-error", [oldCoreUrl]: "loads" }],
+    ] as const)("replays the pre-load queue exactly once through %s", async (_, outcomes) => {
+      createConsoleWarnSpy();
+      vi.spyOn(console, "info").mockImplementation(() => {});
+      await callMethod("setNonce", "nonce-123");
+      await callMethod("track", "queued-event");
+      routeScripts(outcomes);
+
+      await setup({ appUrl, workspaceId: "ws123" });
+      await setup({ appUrl, workspaceId: "ws123" });
+
+      expect(mockFormbricks.setNonce).toHaveBeenCalledTimes(1);
+      expect(mockFormbricks.setNonce).toHaveBeenCalledWith("nonce-123");
+      expect(mockFormbricks.track).toHaveBeenCalledTimes(1);
+      expect(mockFormbricks.track).toHaveBeenCalledWith("queued-event");
     });
   });
 });
