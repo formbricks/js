@@ -1,10 +1,24 @@
 /**
- * What each Formbricks event carries. Kept in sync with js-core's `TFormbricksEventPayloads`
- * (packages/js-core/src/lib/common/events.ts in the formbricks monorepo) — the wrapper has no
- * dependency on js-core, so the contract is declared on both sides.
+ * What each Formbricks event carries. Kept in sync with SDK Core's `TFormbricksEventPayloads`
+ * (packages/sdk-core/src/lib/common/events.ts in the formbricks monorepo) — the wrapper has no
+ * dependency on it, so the contract is declared on both sides.
  */
 export interface TFormbricksEventPayloads {
   formbricks_setup_successful: { workspaceId: string };
+  /**
+   * `setup()` ended with the SDK not set up. Sent by Formbricks 6.3 and later. When the instance has
+   * saved data from an earlier visit, a `network_error` is retried every 60 seconds and a later success
+   * sends `formbricks_setup_successful`.
+   */
+  formbricks_setup_failed: {
+    reason:
+      | "error_state"
+      | "missing_field"
+      | "invalid_input"
+      | "forbidden"
+      | "network_error"
+      | "unknown";
+  };
   formbricks_action_tracked: { action: string };
   formbricks_survey_shown: { surveyId: string };
   formbricks_response_submitted: {

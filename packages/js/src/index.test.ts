@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test, vi } from "vitest";
+import { beforeEach, describe, expect, expectTypeOf, test, vi } from "vitest";
 
 // Mock the load-formbricks module first (hoisted)
 vi.mock("./lib/load-formbricks", () => ({
@@ -290,5 +290,23 @@ describe("type safety", () => {
     };
 
     expect(testTypeSafety).not.toThrow();
+  });
+
+  test("types the formbricks_setup_failed reason", () => {
+    // Checked by the compiler only: never called, since the loader is mocked here.
+    const subscribe = () => {
+      formbricks.on("formbricks_setup_failed", (payload) => {
+        expectTypeOf(payload.reason).toEqualTypeOf<
+          | "error_state"
+          | "missing_field"
+          | "invalid_input"
+          | "forbidden"
+          | "network_error"
+          | "unknown"
+        >();
+      });
+    };
+
+    expectTypeOf(subscribe).toBeFunction();
   });
 });
