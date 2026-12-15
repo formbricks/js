@@ -41,6 +41,9 @@ export interface TFormbricksEventPayloads {
         responseId?: string;
         finished: boolean;
     };
+    formbricks_setup_failed: {
+        reason: "error_state" | "missing_field" | "invalid_input" | "forbidden" | "network_error" | "unknown";
+    };
     // (undocumented)
     formbricks_setup_successful: {
         workspaceId: string;
