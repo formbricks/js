@@ -57,7 +57,7 @@
     "happy-dom": "21.0.4",
     "publint": "0.3.25",
     "typescript": "6.0.2",
-    "vite": "8.1.6",
+    "vite": "8.1.7",
     "vitest": "4.1.12"
   }
 }
